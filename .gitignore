@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# secrets and per-deployment config
+.env
+
+# runtime artefacts
+msa/
+embeddings/
+.cache/
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.log.*
+*.pid
+
+.DS_Store
