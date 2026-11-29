@@ -11,6 +11,9 @@ for (const line of fs.readFileSync(path.join(root, ".env"), "utf8").split("\n"))
   env[trimmed.slice(0, i)] = trimmed.slice(i + 1);
 }
 
+// Avoid Cloudflare quick tunnels: they 524 / cancel long /v1/score and
+// /v1/proteins calls (~100s). Use bore TCP tunnel + bind 0.0.0.0 for direct IP
+// once the provider opens port 8000.
 module.exports = {
   apps: [
     {
@@ -33,12 +36,12 @@ module.exports = {
     {
       name: "nova-oracle-tunnel",
       cwd: root,
-      script: "/usr/local/bin/cloudflared",
-      args: "tunnel --no-autoupdate --url http://127.0.0.1:8000",
-      interpreter: "none",
+      script: path.join(root, "deploy/tunnel.sh"),
+      interpreter: "bash",
       autorestart: true,
       max_restarts: 50,
       min_uptime: "5s",
+      env,
       error_file: path.join(root, "logs/tunnel-error.log"),
       out_file: path.join(root, "logs/tunnel-out.log"),
       merge_logs: true,
