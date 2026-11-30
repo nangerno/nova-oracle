@@ -10,6 +10,7 @@ __pycache__/
 msa/
 embeddings/
 .cache/
+logs/
 *.db
 *.db-shm
 *.db-wal
