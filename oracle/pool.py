@@ -89,6 +89,10 @@ class Worker:
         self.proc.stdin.flush()
         message = self._await_event("result", timeout)
         self.requests += 1
+        if (timing := message.get("timing")):
+            # Only present when the worker is profiling; tells us whether this
+            # shard's seconds went to CPU featurization or to the GPU forward.
+            log.info("shard %d timing %s", self.wid, timing)
         return message
 
     def rss_gb(self) -> float:

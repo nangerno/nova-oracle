@@ -125,16 +125,29 @@ def _metrics(prediction: dict) -> dict:
     return metrics
 
 
-def score(items: list[dict]) -> tuple[dict, list[str]]:
-    """items: [{"id", "sequence", "input", "smiles"}] -> ({id: metrics}, errors).
+# Timing only. Featurization is CPU work and the forward pass is GPU work, so
+# where a shard's seconds go decides whether throughput is won by adding shards
+# (the two overlap across processes) or only by changing the model's arithmetic.
+# Off by default because reading GPU time honestly needs a synchronize, which
+# serialises what is otherwise free pipelining.
+PROFILE = os.environ.get("NESSO_PROFILE", "") not in ("", "0", "false", "no")
+
+
+def score(items: list[dict]) -> tuple[dict, list[str], dict]:
+    """items: [{"id", "sequence", "input", "smiles"}] -> ({id: metrics}, errors, timing).
 
     "input" is the target's embedding, which the featurizer finds by sequence."""
     results, errors = {}, []
+    timing = {"featurize_s": 0.0, "predict_s": 0.0, "n": 0}
     for item in items:
         stage = "featurize"
         try:
+            t0 = time.time()
             batch = _features(item["id"], item["sequence"], item["smiles"])
+            if PROFILE:
+                timing["featurize_s"] += time.time() - t0
             stage = "predict"
+            t1 = time.time()
             batch = {k: v.to(DEVICE, non_blocking=True) if isinstance(v, torch.Tensor) else v
                      for k, v in batch.items()}
             with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -142,6 +155,10 @@ def score(items: list[dict]) -> tuple[dict, list[str]]:
             if prediction.get("exception"):
                 raise RuntimeError("prediction failed")
             results[item["id"]] = _metrics(prediction)
+            if PROFILE:
+                # _metrics already pulled scalars to host, so the queue is drained.
+                timing["predict_s"] += time.time() - t1
+                timing["n"] += 1
         except Exception as exc:
             if "CUDA" in str(exc):
                 raise
@@ -150,7 +167,7 @@ def score(items: list[dict]) -> tuple[dict, list[str]]:
             for leftover in WORK.glob(f"{item['id']}*"):
                 leftover.unlink(missing_ok=True)
             (WORK / "structures" / f"{item['id']}.npz").unlink(missing_ok=True)
-    return results, errors
+    return results, errors, timing
 
 
 def main() -> None:
@@ -160,13 +177,16 @@ def main() -> None:
             continue
         started = time.time()
         fault = None
+        timing: dict = {}
         try:
-            results, errors = score(json.loads(line)["items"])
+            results, errors, timing = score(json.loads(line)["items"])
         except Exception as exc:  # noqa: BLE001 - reported to the caller, not swallowed
             results, errors, fault = {}, [f"{type(exc).__name__}: {exc}"], exc
         print(json.dumps({
             "event": "result", "results": results, "error": "; ".join(errors) or None,
             "elapsed_s": round(time.time() - started, 2),
+            **({"timing": {k: round(v, 3) for k, v in timing.items()}}
+               if PROFILE and timing.get("n") else {}),
         }), flush=True)
         if fault is not None and "CUDA" in str(fault):
             sys.exit(1)  # the pool replaces a shard whose device failed
